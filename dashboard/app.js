@@ -98,6 +98,7 @@
     return `<section class="card tray"><h4>Shortlist · ${ps.length} compared side by side · farming all: ${usd(p.deposit * ps.length)} at risk → ${money(net)} net of fees and carry,${hrs.toFixed(1)} h, ${money(net / hrs)}/h</h4><table class="kv">
       <tr><td></td>${ps.map((r) => `<td><a href="#p=${r.p.slug}"><b>#${r.rank} ${esc(r.p.name)}</b></a> <button class="pin" data-pin="${r.p.slug}">✕</button></td>`).join('')}<td><b>Shortlist</b></td></tr>
       ${line('Implied value · P25–P75', (r) => `${usd(r.implied)} · ${usd(r.band[0][0])}–${usd(r.band[0][1])}`, usd(T((r) => r.implied)))}
+      ${line('If it launches × odds', (r) => `${usd(r.launch)} × ${Math.round(r.odds * 100)}%`, '')}
       ${line('TVL · 7d · no-token age', (r) => `${usd(r.p.tvl_usd)} · ${pct(r.p.change_7d)} · ${ageTxt(r.age)}`, usd(T((r) => r.p.tvl_usd)))}
       ${line('Odds-weighted drop − fees', (r) => `${usd(r.e.drop)} − ${usd(r.e.fees)}`, `${usd(T((r) => r.e.drop))} − ${usd(T((r) => r.e.fees))}`)}
       ${line('Verdict · net / hour', (r) => `${verdict(r.e)} ${money(r.e.perHour)}`, `${money(net / hrs)}/h`)}
