@@ -75,7 +75,15 @@
     if (terms.size) x.push(lg(p.tvl_usd) - 8);
     if (terms.growth) x.push(clip(p.change_7d ?? 0, -30, 30) / 10);
     if (terms.age) x.push(clip(ageYears(p, asOf) ?? 2, 0, 6) - 2);
+    if (terms.placebo) x.push(clip(terms.placebo.get(p.slug) ?? 0, -30, 30) / 10);
     return x;
+  }
+
+  /** The placebo control: each protocol gets the 7-day growth of the protocol seven places after it by
+      slug. A real signal must beat this; a term that only beats nothing would beat it too. */
+  function placeboGrowth(protocols) {
+    const s = [...protocols].sort((a, b) => (a.slug < b.slug ? -1 : 1));
+    return new Map(s.map((p, i) => [p.slug, s[(i + 7) % s.length].change_7d]));
   }
 
   /** Fit log10(mcap) on the chosen terms by least squares, with a category effect shrunk toward zero by
@@ -109,10 +117,10 @@
   /* ---------- Launch odds: how often peers with the same record already carry a token ---------- */
 
   const ODDS_TERMS = ['age', 'size', 'growth', 'category'];
-  /** Features for the odds model: intercept, no-token age (years, capped at 6; missing dates flagged), size, 7-day growth. */
-  function oddsX(p, asOf, cats) {
+  /** Features for the odds model: intercept, no-token age (years, capped at 6; missing dates flagged), size, 7-day growth, the placebo. */
+  function oddsX(p, asOf, cats, placebo) {
     const a = ageYears(p, asOf);
-    const x = [1, a === null ? 0 : clip(a, 0, 6) - 2, a === null ? 1 : 0, lg(p.tvl_usd) - 8, clip(p.change_7d ?? 0, -30, 30) / 10];
+    const x = [1, a === null ? 0 : clip(a, 0, 6) - 2, a === null ? 1 : 0, lg(p.tvl_usd) - 8, clip(p.change_7d ?? 0, -30, 30) / 10, placebo ? clip(placebo.get(p.slug) ?? 0, -30, 30) / 10 : 0];
     for (const c of cats) x.push(p.category === c ? 1 : 0);
     return x;
   }
@@ -120,8 +128,9 @@
   /** Penalised logistic regression by Newton's method (12 steps). `use` switches terms off; categories carry an L2 penalty `lambda`. */
   function fitOdds(rows, asOf, use, lambda) {
     const cats = use.category ? [...new Set(rows.map((p) => p.category || '-'))].sort() : [];
-    const mask = [1, use.age ? 1 : 0, use.age ? 1 : 0, use.size ? 1 : 0, use.growth ? 1 : 0, ...cats.map(() => 1)];
-    const X = rows.map((p) => oddsX({ ...p, category: p.category || '-' }, asOf, cats).map((v, j) => v * mask[j]));
+    const mask = [1, use.age ? 1 : 0, use.age ? 1 : 0, use.size ? 1 : 0, use.growth ? 1 : 0, use.placebo ? 1 : 0, ...cats.map(() => 1)];
+    const feats = (p) => oddsX({ ...p, category: p.category || '-' }, asOf, cats, use.placebo).map((v, j) => v * mask[j]);
+    const X = rows.map(feats);
     const y = rows.map((p) => (isToken(p) ? 1 : 0)), k = X[0].length;
     let w = new Array(k).fill(0);
     for (let it = 0; it < 12; it++) {
@@ -130,12 +139,12 @@
         const pr = 1 / (1 + Math.exp(-x.reduce((s, v, j) => s + v * w[j], 0))), wt = pr * (1 - pr);
         for (let a = 0; a < k; a++) { if (!x[a]) continue; g[a] += (y[i] - pr) * x[a]; for (let c = 0; c < k; c++) if (x[c]) H[a][c] += wt * x[a] * x[c]; }
       });
-      for (let a = 0; a < k; a++) { const pen = a >= 5 ? lambda : 0.01; g[a] -= pen * w[a]; H[a][a] += pen; }
+      for (let a = 0; a < k; a++) { const pen = a >= 6 ? lambda : 0.01; g[a] -= pen * w[a]; H[a][a] += pen; }
       const step = solve(H, g); w = w.map((v, j) => v + step[j]);
     }
-    const terms = (p) => oddsX({ ...p, category: p.category || '-' }, asOf, cats).map((v, j) => v * mask[j] * w[j]);
+    const terms = (p) => feats(p).map((v, j) => v * w[j]);
     /** Each term's push on the log-odds: base, no-token age (with its missing-date flag), size, growth, category. */
-    const explain = (p) => { const t = terms(p); return { base: t[0], age: t[1] + t[2], size: t[3], growth: t[4], category: t.slice(5).reduce((s, v) => s + v, 0) }; };
+    const explain = (p) => { const t = terms(p); return { base: t[0], age: t[1] + t[2], size: t[3], growth: t[4], category: t.slice(6).reduce((s, v) => s + v, 0) }; };
     return { use, w, cats, explain, predict: (p) => 1 / (1 + Math.exp(-terms(p).reduce((s, v) => s + v, 0))) };
   }
 
@@ -155,7 +164,12 @@
       rows.forEach((p, i) => { if (i % 5 === f) ps[i] = m.predict(p); });
     }
     const ys = rows.map((p) => (isToken(p) ? 1 : 0));
-    return { brier: ps.reduce((s, p, i) => s + (p - ys[i]) ** 2, 0) / ps.length, auc: auc(ps, ys) };
+    // Walk-forward: fit on the 60% listed earliest (undated ones count as oldest), score the 40% listed since.
+    const byDate = [...rows].sort((a, b) => ((a.listed_at || '') < (b.listed_at || '') ? -1 : (a.listed_at || '') > (b.listed_at || '') ? 1 : a.slug < b.slug ? -1 : 1));
+    const cut = Math.floor(byDate.length * 0.6), m = fitOdds(byDate.slice(0, cut), asOf, use, lambda), later = byDate.slice(cut);
+    const pw = later.map((p) => m.predict(p)), yw = later.map((p) => (isToken(p) ? 1 : 0));
+    const brier = (p, y) => p.reduce((s, v, i) => s + (v - y[i]) ** 2, 0) / p.length;
+    return { brier: brier(ps, ys), auc: auc(ps, ys), brierWF: brier(pw, yw), aucWF: auc(pw, yw) };
   }
 
   /* ---------- Farming: what a plan costs, what it may return, and the steps ---------- */
@@ -200,14 +214,16 @@
   function farmSteps(row, plan) {
     const p = row.p, { chain, fee } = row.gas, e = row.econ, f = (n) => usd(n * fee);
     const warn = row.family ? ` A sibling already trades (${row.family.slice(0, 2).join(', ')}): confirm ${p.name} is not covered by that token before you farm it.` : row.group === 'offlist' ? ` DefiLlama records a parent protocol for ${p.name}: confirm the parent has no token of its own before you farm it.` : '';
+    // Each step opens with when it happens, and closes with what it costs and how long it takes.
     return [
-      `Set up a fresh wallet used only for ${p.name}, on ${chain} (its cheapest chain at about ${usd(fee)} a transaction), and fund it with gas from an exchange. Cost: about $1 withdrawal fee. Time: 10 min.${warn}`,
-      `Open ${p.name} only from its DefiLlama page (defillama.com/protocol/${p.slug}), bookmark the app and match its contract addresses against its docs; never sign a link sent by DM. Cost: free. Time: 5 min.`,
-      `${coreAction(p, plan, chain)} Cost: ${usd(plan.deposit)} at risk plus about ${f(4)} of fees. Time: ${row.p.category === 'RWA' ? '45' : '15'} min.`,
-      `Make one qualifying action a week for ${plan.weeks} weeks (a top-up, a claim, a swap or a vote) from the same wallet, so the activity reads as one steady user. Cost: about ${f(plan.weeks)} in all. Time: 10 min a week.`,
-      `Each week, check ${p.name}'s own points or rewards page and claim only through links the protocol itself publishes; never pay a fee to claim. Cost: free. Time: inside the weekly 10 min.`,
-      `Exit rule: withdraw if TVL prints below ${usd(p.tvl_usd * 0.8)} (20% under today's ${usd(p.tvl_usd)}), if withdrawals pause, or if the team says a snapshot was taken. Cost: about ${f(2)}. Time: 10 min.`,
-      `Keep a ledger of every transaction (date, hash, amount, dollar value): a drop is often taxable on the day it arrives. Model at a ${(plan.share * 100).toFixed(1)}% drop share: ${usd(e.drop)} expected against ${usd(e.fees)} of fees, ${e.hours.toFixed(1)} h hands-on. Cost: free. Time: 5 min a week.`,
+      `Day 1: Set up a fresh wallet used only for ${p.name}, on ${chain} (its cheapest chain at about ${usd(fee)} a transaction), and fund it with gas from an exchange. Cost: about $1 withdrawal fee. Time: 10 min.${warn}`,
+      `Day 1: Open ${p.name} only from its DefiLlama page (defillama.com/protocol/${p.slug}), bookmark the app and match its contract addresses against its docs; never sign a link sent by DM. Cost: free. Time: 5 min.`,
+      `Day 1: ${coreAction(p, plan, chain)} Cost: ${usd(plan.deposit)} at risk plus about ${f(4)} of fees. Time: ${row.p.category === 'RWA' ? '45' : '15'} min.`,
+      `Weeks 1-${plan.weeks}: Make one qualifying action a week (a top-up, a claim, a swap or a vote) from the same wallet, so the activity reads as one steady user rather than one deposit. Cost: about ${f(plan.weeks)} in all. Time: 10 min a week.`,
+      `Every week: Check ${p.name}'s own points or rewards page and claim only through links the protocol itself publishes; never pay a fee to claim. Cost: free. Time: inside the weekly 10 min.`,
+      `Any time: Withdraw if TVL prints below ${usd(p.tvl_usd * 0.8)} (20% under today's ${usd(p.tvl_usd)}), if withdrawals pause, or if the team says a snapshot was taken. Cost: about ${f(2)}. Time: 10 min.`,
+      `Week ${plan.weeks}: Decide on the record, not on hope: stay another ${plan.weeks} weeks only if TVL is at or above today's ${usd(p.tvl_usd)} and the points page still counts deposits; otherwise unwind in reverse order. Cost: about ${f(2)} to unwind. Time: 15 min.`,
+      `Throughout: Keep a ledger of every transaction (date, hash, amount, dollar value); a drop is often taxable on the day it arrives. Model at a ${(plan.share * 100).toFixed(1)}% drop share: ${usd(e.drop)} expected against ${usd(e.fees)} of fees, ${e.hours.toFixed(1)} h hands-on. Cost: free. Time: 5 min a week.`,
     ];
   }
 
@@ -239,16 +255,20 @@
       steps.push({ label, terms, loo: t.loo, wf: t.wf, kept: keep, resid: t.resid });
       if (keep) kept = terms;
     }
-    const value = fitValue(comps, asOf, kept, lambda);
     const final = steps.filter((s) => s.kept).slice(-1)[0];
+    // Control, never kept: the kept model plus another protocol's growth. It should not beat the kept model.
+    const placebo = placeboGrowth(snap.protocols), pv = testValue(comps, asOf, { ...kept, placebo }, lambda);
+    steps.push({ label: "placebo: another's growth", control: true, loo: pv.loo, wf: pv.wf, kept: false, beat: pv.loo < final.loo && pv.wf < final.wf });
+    const value = fitValue(comps, asOf, kept, lambda);
     const sd = Math.sqrt(final.resid.reduce((s, r) => s + r * r, 0) / final.resid.length);
     const within = (z) => final.resid.filter((r) => Math.abs(r) <= z * sd).length / final.resid.length;
 
     // Odds model: every protocol in the snapshot is a peer; the held-out test adds terms in order.
     const peers = snap.protocols;
-    const oddsSteps = [{ label: 'base rate', use: {} }, { label: '+ no-token age', use: { age: true } }, { label: '+ size (TVL)', use: { age: true, size: true } }, { label: '+ 7-day growth', use: { age: true, size: true, growth: true } }, { label: '+ category', use: { age: true, size: true, growth: true, category: true } }]
+    const full = { age: true, size: true, growth: true, category: true };
+    const oddsSteps = [{ label: 'base rate', use: {} }, { label: '+ no-token age', use: { age: true } }, { label: '+ size (TVL)', use: { age: true, size: true } }, { label: '+ 7-day growth', use: { age: true, size: true, growth: true } }, { label: '+ category', use: full }, { label: "placebo: another's growth", use: { ...full, placebo }, control: true }]
       .map((s) => ({ ...s, ...testOdds(peers, asOf, s.use, 4) }));
-    const odds = fitOdds(peers, asOf, { age: true, size: true, growth: true, category: true }, 4);
+    const odds = fitOdds(peers, asOf, full, 4);
 
     // Rows: every ranked pre-token protocol, valued if a token launched, then weighted by its odds.
     let rows = groups.filter((g) => g.group === 'watch' || g.group === 'early' || g.group === 'offlist').map(({ p, group }) => {

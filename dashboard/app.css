@@ -34,7 +34,7 @@ main { padding: 16px 28px 40px; }
 .formula b { color: var(--teal); }
 .bar { display: flex; height: 14px; border-radius: 7px; overflow: hidden; margin: 8px 0; }
 .bar i { display: block; height: 100%; }
-.legend { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px 18px; font-size: 12px; }
+.legend { display: grid; grid-template-columns: repeat(2, 1fr); gap: 3px 18px; font-size: 12px; }
 .legend span { display: flex; justify-content: space-between; gap: 6px; }
 .legend i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; margin-right: 6px; }
 .checks { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0; }
@@ -86,11 +86,14 @@ tbody tr:hover { background: #f7f3e9; }
 .kv td { padding: 5px 6px; border-bottom: 1px solid #eee8dc; }
 .kv tr.sum td { background: #f3f8f5; font-weight: 700; }
 .kv td:last-child { text-align: right; font-family: var(--mono); white-space: nowrap; }
+.kv td + td { white-space: nowrap; }
+.g3c { grid-template-columns: 0.95fr 1fr 1.1fr; }
 .steps { margin: 0; padding: 0; list-style: none; counter-reset: s; }
 .steps li { position: relative; padding: 7px 0 7px 34px; border-bottom: 1px solid #eee8dc; counter-increment: s; }
 .steps li::before { content: counter(s); position: absolute; left: 0; top: 7px; width: 22px; height: 22px; border-radius: 50%; background: var(--navy); color: #fff; font: 700 11px/22px var(--sans); text-align: center; }
 .cost { display: inline-block; margin: 3px 6px 0 0; font: 600 11px var(--mono); padding: 1px 6px; border-radius: 4px; background: var(--soft); color: var(--ink); }
 .cost.t { background: var(--teal-soft); color: #075a4f; }
+.cost.w { background: var(--navy); color: #fff; margin: 0 4px 0 0; }
 .sens td { text-align: right; font-family: var(--mono); padding: 4px 8px; }
 .sens td.hi { outline: 2px solid var(--navy); }
 .loading { color: var(--muted); }

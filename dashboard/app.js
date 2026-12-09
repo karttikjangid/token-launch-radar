@@ -12,10 +12,10 @@
   const ageTxt = (a) => (a === null ? 'n/a' : a < 1 ? Math.round(a * 365.25) + ' d' : a.toFixed(1) + ' yr');
   const money = (v) => (v < 0 ? '−' : '') + usd(Math.abs(v));
   const TIER = { watch: 'Watchlist', early: 'Below floor', offlist: 'Off-list' };
-  const GROUPS = [['watch', 'Ranked · watchlist', '#5a49b5'], ['early', 'Ranked · below the floor', '#0b7a6b'], ['offlist', 'Ranked · off-list, parent recorded', '#d29a3a'], ['priced', 'Token trades · priced comp', '#13233c'], ['capless', 'Token recorded · no cap', '#8592a8'], ['out-bridge', 'Set aside · bridge', '#d6a196'], ['out-staked', 'Set aside · staked or wrapped', '#b8574a'], ['out-exchange', 'Set aside · exchange', '#8e2f25'], ['out-versioned', 'Set aside · versioned name', '#d9c7a8']];
+  const GROUPS = [['watch', 'Ranked · watchlist', '#5a49b5'], ['early', 'Ranked · below floor', '#0b7a6b'], ['offlist', 'Ranked · off-list', '#d29a3a'], ['priced', 'Token · priced comp', '#13233c'], ['capless', 'Token · no cap', '#8592a8'], ['out-bridge', 'Aside · bridge', '#d6a196'], ['out-staked', 'Aside · staked/wrapped', '#b8574a'], ['out-exchange', 'Aside · exchange', '#8e2f25'], ['out-versioned', 'Aside · versioned', '#d9c7a8']];
   const count = (g) => radar.groups.filter((x) => x.group === g).length;
   const kept = radar.valueSteps.filter((s) => s.kept).slice(-1)[0], flat = radar.valueSteps[0];
-  const oddsLast = radar.oddsSteps[radar.oddsSteps.length - 1], oddsBase = radar.oddsSteps[0];
+  const oddsLast = radar.oddsSteps.filter((s) => !s.control).slice(-1)[0], oddsBase = radar.oddsSteps[0];
   const boardDigest = R.digest(radar.board), matches = boardDigest === B.digest;
 
   /* ---------- state lives in the hash, so every view (and every screenshot) is a link ---------- */
@@ -56,17 +56,27 @@
     ].join('')}</section>`;
   }
 
+  /** The held-out record of each value term (median miss factor; kept only if it wins on both tests). */
+  const valueTable = () => `<table class="kv"><tr class="sub"><td>Term, added in order</td><td>Leave-one-out</td><td>Walk-forward</td><td></td></tr>
+      ${radar.valueSteps.map((s) => `<tr><td>${s.label}</td><td>×${s.loo.toFixed(2)}</td><td>×${s.wf.toFixed(2)}</td><td>${s.control ? (s.beat ? '<span class="v v-skip">beat model</span>' : '<span class="v v-marginal">rejected</span>') : s.kept ? '<span class="v v-farm">kept</span>' : '<span class="v v-skip">not kept</span>'}</td></tr>`).join('')}</table>`;
+  /** The held-out record of each odds term (Brier: lower is better; AUC: higher is better). */
+  const WEIGHT = ['', 1, 3, 4, 'shrunk']; // which fitted weight each odds step adds (index into odds.w)
+  const weightTxt = (i) => (typeof WEIGHT[i] === 'number' ? (radar.odds.w[WEIGHT[i]] >= 0 ? '+' : '') + radar.odds.w[WEIGHT[i]].toFixed(2) : WEIGHT[i]);
+  const oddsTable = () => `<table class="kv"><tr class="sub"><td>Term, added in order</td><td>5-fold Brier · AUC</td><td>Walk-forward</td><td>Weight</td></tr>
+      ${radar.oddsSteps.map((s, i) => `<tr><td>${s.label}</td><td>${s.brier.toFixed(3)} · ${i ? s.auc.toFixed(2) : '0.50'}</td><td>${s.brierWF.toFixed(3)} · ${i ? s.aucWF.toFixed(2) : '0.50'}</td><td>${s.control ? (s.brier < oddsLast.brier && s.brierWF < oddsLast.brierWF ? '<span class="v v-skip">beat model</span>' : '<span class="v v-marginal">rejected</span>') : weightTxt(i)}</td></tr>`).join('')}</table>`;
+
   function accounting() {
     const n = S.protocols.length;
-    return `<section class="card" style="margin-top:12px"><h4>Protocol accounting · all ${n} protocols in exactly one group</h4>
+    return `<section class="card"><h4>Protocol accounting · all ${n} protocols in exactly one group</h4>
       <div class="bar">${GROUPS.map(([g, , c]) => `<i style="width:${(count(g) / n) * 100}%;background:${c}" title="${g}"></i>`).join('')}</div>
-      <div class="legend">${GROUPS.map(([g, l, c]) => `<span><span><i style="background:${c}"></i>${l}</span><b class="num">${count(g)}</b></span>`).join('')}</div></section>`;
+      <div class="legend">${GROUPS.map(([g, l, c]) => `<span><span><i style="background:${c}"></i>${l}</span><b class="num">${count(g)}</b></span>`).join('')}</div>
+      <p class="note">Off-list: no token, above the floor, but DefiLlama records a parent, so the house list leaves it out; it is ranked and flagged. Tokens that already trade are never ranked: the ${count('priced') + count('capless')} protocols recording one are kept apart, and their ${radar.comps.length} market caps (exchanges aside) price the value curve. Bridges, staked or wrapped products, exchanges and versioned names are set aside by the house rule's own tests.</p></section>`;
   }
 
   function checks() {
     const ok = (good, text) => `<span class="${good ? '' : 'bad'}">${good ? '✓' : '✗'} ${text}</span>`;
     const ranksOk = radar.board.every((r, i) => r.rank === i + 1 && (i === 0 || r.implied_value_usd <= radar.board[i - 1].implied_value_usd));
-    return `<div class="checks">${ok(matches, `this table = board.json: digest ${boardDigest} recomputed in this browser`)}${ok(ranksOk, `ranks 1–${all.length}, values never rise`)}${ok(S.watchlist.every((s) => bySlug.has(s)), `watchlist ${S.watchlist.length}/${S.watchlist.length} on the board`)}${ok(radar.groups.length === S.protocols.length, `ledger ${radar.groups.length}/${S.protocols.length}`)}${ok(all.every((r) => r.steps.length >= 3), `${all.length} farm plans, every step costed and timed`)}${ok(true, 'no token-trading protocol ranked as pre-token')}</div>`;
+    return `<div class="checks">${ok(matches, `this table = board.json: digest ${boardDigest} recomputed in this browser`)}${ok(ranksOk, `ranks 1–${all.length}, values never rise`)}${ok(S.watchlist.every((s) => bySlug.has(s)), `watchlist ${S.watchlist.length}/${S.watchlist.length} on the board`)}${ok(radar.groups.length === S.protocols.length, `ledger ${radar.groups.length}/${S.protocols.length}`)}${ok(all.every((r) => r.steps.length >= 3 && r.steps.every((s) => /Cost: .+ Time: /.test(s))), `${all.length} farm plans, every step costed and timed`)}${ok(all.every((r) => !R.isToken(r.p) && !R.setAsideReason(r.p)), 'no token-trading, bridged, staked or exchange protocol ranked')}</div>`;
   }
 
   function boardView() {
@@ -77,7 +87,7 @@
     // With a filter on, the summary folds to one line so the filtered rows get the screen.
     const summary = active.length
       ? `<p class="formula"><b>Filtered:</b> ${active.map((k) => `${k === 'q' ? 'search' : k} = <b>${esc(TIER[st[k]] || st[k])}</b>`).join(' · ')} · <a href="#v=board">clear filters</a> · ranks stay the full board's; ${formula.replace(/^<p class="formula">|<\/p>$/g, '')}</p>` + checks()
-      : kpis() + formula + accounting() + checks();
+      : kpis() + formula + `<div class="grid g3c">${accounting()}<section class="card"><h4>Value if a token launches · held-out median miss</h4>${valueTable()}<p class="note">A value term stays only if it lowers the miss on both tests; growth and age enter through the odds.</p></section><section class="card"><h4>Token odds · five held-out folds</h4>${oddsTable()}<p class="note">No-token age, TVL and 7-day growth stay at their fitted weights; category stays because it lowers Brier.</p></section></div>` + checks();
     return summary +
       `<div class="controls">
         <label>Search<input type="search" id="q" value="${esc(st.q || '')}" placeholder="name, slug, category, chain…"></label>
@@ -101,6 +111,12 @@
   }
 
   /* ---------- one protocol ---------- */
+  /** A farm step as board.json writes it ("When: what. Cost: x. Time: y.") split into its when, cost and time chips. */
+  function stepHtml(s) {
+    const m = s.match(/^([^:]{3,16}): (.*?)\s*Cost: (.*?)\.\s*Time: ([^.]*)\.(.*)$/);
+    if (!m) return `<li>${esc(s)}</li>`;
+    return `<li><span class="cost w">${esc(m[1])}</span> ${esc(m[2])}${m[5] ? ' ' + esc(m[5].trim()) : ''}<br><span class="cost">cost ${esc(m[3])}</span><span class="cost t">time ${esc(m[4])}</span></li>`;
+  }
   /** The snapshot's own record by listing age: the share of every protocol of that age that records a token. */
   function ageBuckets(r) {
     const B = [[0, 0.5, 'under 6 months'], [0.5, 1, '6–12 months'], [1, 2, '1–2 years'], [2, 3, '2–3 years'], [3, 99, '3 years or more']];
@@ -112,11 +128,11 @@
   }
 
   function scatter(r) {
-    const W = 560, H = 250, x0 = 6.5, x1 = 10.6, y0 = 4.5, y1 = 11, X = (v) => 40 + ((v - x0) / (x1 - x0)) * (W - 50), Y = (v) => H - 24 - ((v - y0) / (y1 - y0)) * (H - 34);
+    const W = 560, H = 250, x0 = 6.5, x1 = 10.6, y0 = 4.5, y1 = 11, X = (v) => 58 + ((v - x0) / (x1 - x0)) * (W - 68), Y = (v) => H - 24 - ((v - y0) / (y1 - y0)) * (H - 34);
     const b = radar.value.beta, f = (x) => b[0] + b[1] * (x - 8), d = 0.674 * radar.sd;
     const band = `${X(x0)},${Y(f(x0) + d)} ${X(x1)},${Y(f(x1) + d)} ${X(x1)},${Y(f(x1) - d)} ${X(x0)},${Y(f(x0) - d)}`;
     const dots = radar.comps.map((p) => `<circle cx="${X(Math.log10(p.tvl_usd)).toFixed(1)}" cy="${Y(Math.log10(p.mcap_usd)).toFixed(1)}" r="2.6" fill="#7d8aa0" opacity=".7"><title>${esc(p.name)}</title></circle>`).join('');
-    const tx = Math.log10(r.p.tvl_usd), ax = [7, 8, 9, 10].map((v) => `<text x="${X(v)}" y="${H - 6}" text-anchor="middle">${usd(10 ** v)}</text>`).join('') + [5, 6, 7, 8, 9, 10].map((v) => `<text x="34" y="${Y(v) + 3}" text-anchor="end">${usd(10 ** v)}</text>`).join('');
+    const tx = Math.log10(r.p.tvl_usd), ax = [7, 8, 9, 10].map((v) => `<text x="${X(v)}" y="${H - 6}" text-anchor="middle">${usd(10 ** v)}</text>`).join('') + [5, 6, 7, 8, 9, 10].map((v) => `<text x="52" y="${Y(v) + 3}" text-anchor="end">${usd(10 ** v)}</text>`).join('');
     return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="size curve"><polygon points="${band}" fill="#9fd3c6" opacity=".45"/>${dots}<line x1="${X(x0)}" y1="${Y(f(x0))}" x2="${X(x1)}" y2="${Y(f(x1))}" stroke="#0b7a6b" stroke-width="2"/>${ax}
       <circle cx="${X(tx)}" cy="${Y(Math.log10(r.launch))}" r="6" fill="none" stroke="#b42318" stroke-width="2"/><circle cx="${X(tx)}" cy="${Y(Math.log10(r.implied))}" r="4.5" fill="#b42318"/>
       <text x="${X(tx) + 9}" y="${Y(Math.log10(r.launch)) - 4}" style="fill:#b42318">if it launches ${usd(r.launch)}</text><text x="${X(tx) + 9}" y="${Y(Math.log10(r.implied)) + 12}" style="fill:#b42318">implied ${usd(r.implied)}</text></svg>`;
@@ -148,7 +164,7 @@
       <h4 style="margin-top:12px">Why age moves the odds · peers by time listed on DefiLlama</h4><table class="kv"><tr class="sub"><td>Listed for</td><td>Protocols</td><td>Record a token</td></tr>${ageBuckets(r)}</table>
       <p class="note">7-day growth and no-token age were tested in the value curve too and did not lower its held-out miss, so they enter through the odds. ${r.family ? `A sibling already records a token (${esc(r.family.join(', '))}): the verdict is capped at MARGINAL.` : r.group === 'offlist' ? 'DefiLlama records a parent protocol for it: the verdict is capped at MARGINAL.' : ''}</p></section>
       
-      <section class="card"><h4>Farm plan · ${steps.length} steps, costed on ${esc(r.gas.chain)}</h4><ol class="steps">${steps.map((s) => { const m = s.match(/^(.*?)\s*Cost: (.*?)\.\s*Time: ([^.]*)\.(.*)$/); return m ? `<li>${esc(m[1])}${m[4] ? ' ' + esc(m[4].trim()) : ''}<br><span class="cost">cost ${esc(m[2])}</span><span class="cost t">time ${esc(m[3])}</span></li>` : `<li>${esc(s)}</li>`; }).join('')}</ol><p class="note"><b>Plan total:</b> ${usd(p.deposit)} at risk, about ${usd(e.fees)} of fees over ${e.txs} transactions, ${e.hours.toFixed(1)} h hands-on across ${p.weeks} weeks; expected ${usd(e.drop)} odds-weighted, so ${money(e.net)} net (${money(e.perHour)}/h).</p></section></div>
+      <section class="card"><h4>Farm plan · ${steps.length} steps, costed on ${esc(r.gas.chain)}</h4><ol class="steps">${steps.map(stepHtml).join('')}</ol><p class="note"><b>Plan total:</b> ${usd(p.deposit)} at risk, about ${usd(e.fees)} of fees over ${e.txs} transactions, ${e.hours.toFixed(1)} h hands-on across ${p.weeks} weeks; expected ${usd(e.drop)} odds-weighted, so ${money(e.net)} net (${money(e.perHour)}/h).</p></section></div>
     <div class="grid g3e" style="margin-top:12px"><section class="card"><h4>On the size curve · ${radar.comps.length} priced tokens, band = P25–P75</h4>${scatter(r)}</section>
       <section class="card"><h4>Nearest priced peers · what the market pays for protocols like it</h4><table class="kv"><tr class="sub"><td>Token</td><td>TVL</td><td>Market cap</td><td>Cap / TVL</td><td>Held-out miss</td></tr>
       ${peers.map((c) => { const m = radar.loo.get(c.slug); return `<tr><td>${esc(c.name)}<div class="sub">${esc(c.symbol || '')} · ${esc(c.category)}</div></td><td>${usd(c.tvl_usd)}</td><td>${usd(c.mcap_usd)}</td><td>×${(c.mcap_usd / c.tvl_usd).toFixed(2)}</td><td>×${(10 ** Math.abs(m)).toFixed(1)} ${m > 0 ? 'under' : 'over'}</td></tr>`; }).join('')}</table>
@@ -164,11 +180,9 @@
   /* ---------- model and tests ---------- */
   function modelView() {
     const w = radar.odds.w;
-    return `<div class="grid g3"><section class="card"><h3>Value if a token launches · terms added in order</h3><table class="kv"><tr class="sub"><td>Term</td><td>Leave-one-out</td><td>Walk-forward</td><td></td></tr>
-      ${radar.valueSteps.map((s) => `<tr><td>${s.label}</td><td>×${s.loo.toFixed(2)}</td><td>×${s.wf.toFixed(2)}</td><td>${s.kept ? '<span class="v v-farm">kept</span>' : '<span class="v v-skip">not kept</span>'}</td></tr>`).join('')}</table>
+    return `<div class="grid g3"><section class="card"><h3>Value if a token launches · terms added in order</h3>${valueTable()}
       <p class="note">Median miss factor on ${radar.comps.length} protocols whose token trades (exchanges left out), held out. A term stays only if it lowers the miss on both tests. Walk-forward fits on the first 60% by listing date and prices the rest. Fitted: log10 cap = ${radar.value.beta[0].toFixed(2)} + ${radar.value.beta[1].toFixed(3)} × (log10 TVL − 8).</p></section>
-      <section class="card"><h3>Token odds · terms added in order</h3><table class="kv"><tr class="sub"><td>Term</td><td>Brier</td><td>AUC</td></tr>
-      ${radar.oddsSteps.map((s, i) => `<tr><td>${s.label}</td><td>${s.brier.toFixed(3)}</td><td>${i ? s.auc.toFixed(3) : '0.500'}</td></tr>`).join('')}</table>
+      <section class="card"><h3>Token odds · terms added in order</h3>${oddsTable()}
       <p class="note">Logistic fit, five held-out folds over all ${S.protocols.length} protocols: does a protocol with this record carry a token? Weights: age ${w[1].toFixed(2)} per year, size ${w[3].toFixed(2)} per 10× TVL, growth ${w[4].toFixed(2)} per +10% a week, category shrunk (λ = 4). The odds are the peers' record, not a forecast of a launch.</p></section>
       <section class="card"><h3>Are the ranges honest?</h3><table class="kv"><tr class="sub"><td>Band</td><td>Stated</td><td>Measured</td></tr><tr><td>P25–P75</td><td>50%</td><td>${Math.round(radar.bands.p50 * 100)}%</td></tr><tr><td>P10–P90</td><td>80%</td><td>${Math.round(radar.bands.p80 * 100)}%</td></tr></table>
       <p class="note">Share of held-out caps that fall inside each band (residual s.d. ${radar.sd.toFixed(2)} in log10, so P25–P75 spans ×${(10 ** (1.348 * radar.sd)).toFixed(1)}). The value is wide on purpose: a ×${kept.loo.toFixed(1)} typical miss is what this snapshot supports, so every row shows its range and its bootstrap rank range.</p></section></div>
