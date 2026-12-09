@@ -11,7 +11,7 @@
   const DAY = 864e5, YEAR = 365.25;
 
   /** Plan defaults: the page's sliders move them, board.json uses these. */
-  const PLAN = { deposit: 10000, share: 0.075, weeks: 12, farmPerHour: 20 };
+  const PLAN = { deposit: 10000, share: 0.075, weeks: 12, farmPerHour: 20, tbill: 0.04 };
   /** Fee per transaction on each chain, USD (typical, Nov 2026); unknown chains pay 0.10. */
   const GAS = { Ethereum: 2.5, Bitcoin: 1.5, Tron: 1, Binance: 0.05, Solana: 0.01, Sui: 0.01, Algorand: 0.002, Stellar: 0.001, Ripple: 0.001, Monad: 0.02, Base: 0.04, Arbitrum: 0.05, Optimism: 0.05, Ink: 0.03, Unichain: 0.03, Polygon: 0.02, Avalanche: 0.05, Plasma: 0.01, Flare: 0.01, Mezo: 0.05, Berachain: 0.03 };
 
@@ -115,9 +115,9 @@
 
   const ODDS_TERMS = ['age', 'size', 'growth', 'category'];
   /** Features for the odds model: intercept, no-token age (years, capped at 6; missing dates flagged), size, 7-day growth, the placebo. */
-  function oddsX(p, asOf, cats, placebo) {
+  function oddsX(p, asOf, cats, placebo, family) {
     const a = ageYears(p, asOf);
-    const x = [1, a === null ? 0 : clip(a, 0, 6) - 2, a === null ? 1 : 0, lg(p.tvl_usd) - 8, clip(p.change_7d ?? 0, -30, 30) / 10, placebo ? clip(placebo.get(p.slug) ?? 0, -30, 30) / 10 : 0];
+    const x = [1, a === null ? 0 : clip(a, 0, 6) - 2, a === null ? 1 : 0, lg(p.tvl_usd) - 8, clip(p.change_7d ?? 0, -30, 30) / 10, family && family.get(p.slug) ? 1 : 0, placebo ? clip(placebo.get(p.slug) ?? 0, -30, 30) / 10 : 0];
     for (const c of cats) x.push(p.category === c ? 1 : 0);
     return x;
   }
@@ -125,8 +125,8 @@
   /** Penalised logistic regression by Newton's method (12 steps). `use` switches terms off; categories carry an L2 penalty `lambda`. */
   function fitOdds(rows, asOf, use, lambda) {
     const cats = use.category ? [...new Set(rows.map((p) => p.category || '-'))].sort() : [];
-    const mask = [1, use.age ? 1 : 0, use.age ? 1 : 0, use.size ? 1 : 0, use.growth ? 1 : 0, use.placebo ? 1 : 0, ...cats.map(() => 1)];
-    const feats = (p) => oddsX({ ...p, category: p.category || '-' }, asOf, cats, use.placebo).map((v, j) => v * mask[j]);
+    const mask = [1, use.age ? 1 : 0, use.age ? 1 : 0, use.size ? 1 : 0, use.growth ? 1 : 0, use.family ? 1 : 0, use.placebo ? 1 : 0, ...cats.map(() => 1)];
+    const feats = (p) => oddsX({ ...p, category: p.category || '-' }, asOf, cats, use.placebo, use.family).map((v, j) => v * mask[j]);
     const X = rows.map(feats);
     const y = rows.map((p) => (isToken(p) ? 1 : 0)), k = X[0].length;
     let w = new Array(k).fill(0);
@@ -136,12 +136,12 @@
         const pr = 1 / (1 + Math.exp(-x.reduce((s, v, j) => s + v * w[j], 0))), wt = pr * (1 - pr);
         for (let a = 0; a < k; a++) { if (!x[a]) continue; g[a] += (y[i] - pr) * x[a]; for (let c = 0; c < k; c++) if (x[c]) H[a][c] += wt * x[a] * x[c]; }
       });
-      for (let a = 0; a < k; a++) { const pen = a >= 6 ? lambda : 0.01; g[a] -= pen * w[a]; H[a][a] += pen; }
+      for (let a = 0; a < k; a++) { const pen = a >= 7 ? lambda : 0.01; g[a] -= pen * w[a]; H[a][a] += pen; }
       const step = solve(H, g); w = w.map((v, j) => v + step[j]);
     }
     const terms = (p) => feats(p).map((v, j) => v * w[j]);
     /** Each term's push on the log-odds (age includes its missing-date flag). */
-    const explain = (p) => { const t = terms(p); return { base: t[0], age: t[1] + t[2], size: t[3], growth: t[4], category: t.slice(6).reduce((s, v) => s + v, 0) }; };
+    const explain = (p) => { const t = terms(p); return { base: t[0], age: t[1] + t[2], size: t[3], growth: t[4], family: t[5], category: t.slice(7).reduce((s, v) => s + v, 0) }; };
     return { use, w, cats, explain, predict: (p) => 1 / (1 + Math.exp(-terms(p).reduce((s, v) => s + v, 0))) };
   }
 
@@ -198,10 +198,12 @@
     const hours = 0.75 + kyc + plan.weeks / 6 + 0.25;
     const slice = plan.deposit / (row.p.tvl_usd + plan.deposit);
     const drop = row.implied * plan.share * slice;
-    const net = drop - fees, perHour = net / hours;
-    let verdict = net <= 0 ? 'skip' : perHour >= plan.farmPerHour && drop >= 2 * fees ? 'farm' : 'marginal';
+    // Carry: what the deposit would earn in T-bills over the plan; any yield the position pays is upside.
+    const carry = plan.deposit * plan.tbill * plan.weeks / 52, net = drop - fees - carry, perHour = net / hours;
+    // SKIP: the drop does not cover fees. FARM: after fees and carry it pays the hourly bar. MARGINAL: in between.
+    let verdict = drop <= fees ? 'skip' : perHour >= plan.farmPerHour && drop >= 2 * fees ? 'farm' : 'marginal';
     if (verdict === 'farm' && (row.family || row.group === 'offlist')) verdict = 'marginal';
-    return { txs, fees, hours, slice, drop, net, perHour, verdict, breakEvenShare: fees / (row.implied * slice) };
+    return { txs, fees, carry, hours, slice, drop, net, perHour, verdict, breakEvenShare: (fees + carry) / (row.implied * slice) };
   }
 
   const usd = (v) => (v >= 1e9 ? '$' + (v / 1e9).toFixed(2) + 'B' : v >= 1e6 ? '$' + (v / 1e6).toFixed(1) + 'M' : v >= 1e3 ? '$' + (v / 1e3).toFixed(1) + 'K' : '$' + v.toFixed(2));
@@ -234,7 +236,7 @@
       `Every week: Check ${p.name}'s own points or rewards page and claim only through links the protocol itself publishes; never pay a fee to claim. Cost: free. Time: inside the weekly 10 min.`,
       `Any time: Withdraw if TVL prints below ${usd(p.tvl_usd * 0.8)} (20% under today's ${usd(p.tvl_usd)}), if withdrawals pause, or if the team says a snapshot was taken. Cost: about ${f(2)}. Time: 10 min.`,
       `Week ${plan.weeks}: Decide on the record, not on hope: stay another ${plan.weeks} weeks only if TVL is at or above today's ${usd(p.tvl_usd)} and the points page still counts deposits; otherwise unwind in reverse order. Cost: about ${f(2)} to unwind. Time: 15 min.`,
-      `Throughout: Keep a ledger of every transaction (date, hash, amount, dollar value); a drop is often taxable on the day it arrives. Model at a ${(plan.share * 100).toFixed(1)}% drop share: ${usd(e.drop)} expected against ${usd(e.fees)} of fees, ${e.hours.toFixed(1)} h hands-on. Cost: free. Time: 5 min a week.`,
+      `Throughout: Keep a ledger of every transaction (date, hash, amount, dollar value); a drop is often taxable on the day it arrives. Model at a ${(plan.share * 100).toFixed(1)}% drop share: ${usd(e.drop)} expected against ${usd(e.fees)} of fees and ${usd(e.carry)} of T-bill carry, ${e.hours.toFixed(1)} h hands-on. Cost: free. Time: 5 min a week.`,
     ];
   }
 
@@ -276,8 +278,10 @@
 
     // Odds model: every protocol in the snapshot is a peer; the held-out test adds terms in order.
     const peers = snap.protocols;
-    const full = { age: true, size: true, growth: true, category: true };
-    const oddsSteps = [{ label: 'base rate', use: {} }, { label: '+ no-token age', use: { age: true } }, { label: '+ size (TVL)', use: { age: true, size: true } }, { label: '+ 7-day growth', use: { age: true, size: true, growth: true } }, { label: '+ category', use: full }, { label: "placebo: another's growth", use: { ...full, placebo }, control: true }]
+    // Family: another protocol whose name starts with the same word records a token.
+    const family = new Map(peers.map((p) => [p.slug, (fam(p) || []).length > (isToken(p) ? 1 : 0)]));
+    const fourth = { age: true, size: true, growth: true, family }, full = { ...fourth, category: true };
+    const oddsSteps = [{ label: 'base rate', use: {} }, { label: '+ no-token age', use: { age: true } }, { label: '+ size (TVL)', use: { age: true, size: true } }, { label: '+ 7-day growth', use: { age: true, size: true, growth: true } }, { label: '+ family records a token', use: fourth }, { label: '+ category', use: full }, { label: "placebo: another's growth", use: { ...full, placebo }, control: true }]
       .map((s) => ({ ...s, ...testOdds(peers, asOf, s.use, 4) }));
     const odds = fitOdds(peers, asOf, full, 4);
 

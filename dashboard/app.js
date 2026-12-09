@@ -30,7 +30,7 @@
   const picks = () => (st.pick || '').split(',').filter((s) => bySlug.has(s));
 
   /* ---------- board ---------- */
-  const COLS = [['rank', '#'], ['name', 'Protocol'], ['tvl', 'TVL', 1], ['ch', '7d', 1], ['age', 'No-token age', 1], ['odds', 'Token odds'], ['launch', 'If it launches', 1], ['implied', 'Implied value · P25–P75', 1], ['net', 'Verdict · net of fees'], ['ph', 'Net / hour', 1]];
+  const COLS = [['rank', '#'], ['name', 'Protocol'], ['tvl', 'TVL', 1], ['ch', '7d', 1], ['age', 'No-token age', 1], ['odds', 'Token odds'], ['launch', 'If it launches', 1], ['implied', 'Implied value · P25–P75', 1], ['net', 'Verdict · net'], ['ph', 'Net / hour', 1]];
   const KEY = { rank: (r) => r.rank, name: (r) => r.p.name.toLowerCase(), tvl: (r) => r.p.tvl_usd, ch: (r) => r.p.change_7d ?? -1e9, age: (r) => r.age ?? -1, odds: (r) => r.odds, launch: (r) => r.launch, implied: (r) => r.implied, net: (r) => r.e.net, ph: (r) => r.e.perHour };
 
   function filtered() {
@@ -57,7 +57,7 @@
       k('Value · held-out miss', `×${kept.loo.toFixed(2)}`, `leave-one-out, ${radar.comps.length} priced tokens (flat ×${flat.loo.toFixed(2)}); walk-forward ×${kept.wf.toFixed(2)} (flat ×${flat.wf.toFixed(2)})`),
       k('Token odds · held-out', `AUC ${oddsLast.auc.toFixed(2)}`, `Brier ${oddsLast.brier.toFixed(3)} vs ${oddsBase.brier.toFixed(3)} base rate, five folds over all ${S.protocols.length} protocols`),
       k('Ranges · are they honest', `${Math.round(radar.bands.p50 * 100)}% · ${Math.round(radar.bands.p80 * 100)}%`, `of held-out caps inside the stated 50% (P25–P75) and 80% (P10–P90) bands`),
-      k('Worth farming now', `${farm} of ${all.length}`, `FARM at ${usd(p.deposit)}, ${(p.share * 100).toFixed(1)}% drop share, ${p.weeks} weeks: ≥ $${p.farmPerHour}/h net of fees`),
+      k('Worth farming now', `${farm} of ${all.length}`, `FARM at ${usd(p.deposit)}, ${(p.share * 100).toFixed(1)}% drop share, ${p.weeks} weeks: ≥ $${p.farmPerHour}/h net of fees and T-bill carry`),
     ].join('')}</section>`;
   }
 
@@ -65,7 +65,7 @@
   const valueTable = () => `<table class="kv"><tr class="sub"><td>Term, added in order</td><td>Leave-one-out</td><td>Walk-forward</td><td></td></tr>
       ${radar.valueSteps.map((s) => `<tr><td>${s.label}</td><td>×${s.loo.toFixed(2)}</td><td>×${s.wf.toFixed(2)}</td><td>${s.control ? (s.beat ? '<span class="v v-skip">beat model</span>' : '<span class="v v-marginal">rejected</span>') : s.kept ? '<span class="v v-farm">kept</span>' : '<span class="v v-skip">not kept</span>'}</td></tr>`).join('')}</table>`;
   /** The held-out record of each odds term (Brier: lower is better; AUC: higher is better). */
-  const WEIGHT = ['', 1, 3, 4, 'shrunk']; // which fitted weight each odds step adds (index into odds.w)
+  const WEIGHT = ['', 1, 3, 4, 5, 'shrunk']; // which fitted weight each odds step adds (index into odds.w)
   const weightTxt = (i) => (typeof WEIGHT[i] === 'number' ? (radar.odds.w[WEIGHT[i]] >= 0 ? '+' : '') + radar.odds.w[WEIGHT[i]].toFixed(2) : WEIGHT[i]);
   const oddsTable = () => `<table class="kv"><tr class="sub"><td>Term, added in order</td><td>5-fold Brier · AUC</td><td>Walk-forward</td><td>Weight</td></tr>
       ${radar.oddsSteps.map((s, i) => `<tr><td>${s.label}</td><td>${s.brier.toFixed(3)} · ${i ? s.auc.toFixed(2) : '0.50'}</td><td>${s.brierWF.toFixed(3)} · ${i ? s.aucWF.toFixed(2) : '0.50'}</td><td>${s.control ? (s.brier < oddsLast.brier && s.brierWF < oddsLast.brierWF ? '<span class="v v-skip">beat model</span>' : '<span class="v v-marginal">rejected</span>') : weightTxt(i)}</td></tr>`).join('')}</table>`;
@@ -95,7 +95,7 @@
     if (!ps.length) return '';
     const p = plan(), T = (f) => ps.reduce((s, r) => s + f(r), 0), hrs = T((r) => r.e.hours), net = T((r) => r.e.net);
     const line = (l, f, t) => `<tr><td class="sub">${l}</td>${ps.map((r) => `<td>${f(r)}</td>`).join('')}<td><b>${t}</b></td></tr>`;
-    return `<section class="card tray"><h4>Shortlist · ${ps.length} compared side by side · farming all: ${usd(p.deposit * ps.length)} at risk → ${money(net)} net of fees, ${hrs.toFixed(1)} h, ${money(net / hrs)}/h</h4><table class="kv">
+    return `<section class="card tray"><h4>Shortlist · ${ps.length} compared side by side · farming all: ${usd(p.deposit * ps.length)} at risk → ${money(net)} net of fees and carry,${hrs.toFixed(1)} h, ${money(net / hrs)}/h</h4><table class="kv">
       <tr><td></td>${ps.map((r) => `<td><a href="#p=${r.p.slug}"><b>#${r.rank} ${esc(r.p.name)}</b></a> <button class="pin" data-pin="${r.p.slug}">✕</button></td>`).join('')}<td><b>Shortlist</b></td></tr>
       ${line('Implied value · P25–P75', (r) => `${usd(r.implied)} · ${usd(r.band[0][0])}–${usd(r.band[0][1])}`, usd(T((r) => r.implied)))}
       ${line('If it launches × odds', (r) => `${usd(r.launch)} × ${Math.round(r.odds * 100)}%`, '')}
@@ -109,11 +109,12 @@
     const rows = filtered(), p = plan(), cats = [...new Set(all.map((r) => r.p.category))].sort(), chains = [...new Set(all.flatMap((r) => r.p.chains))].sort();
     const sum = rows.reduce((s, r) => s + r.implied, 0), tvl = rows.reduce((s, r) => s + r.p.tvl_usd, 0);
     const active = ['q', 'tier', 'verdict', 'cat', 'chain'].filter((k) => st[k]);
-    const formula = `<p class="formula"><b>Implied value</b> = value if a token launches (TVL on a size curve, ×TVL<sup>${radar.value.beta[1].toFixed(2)}</sup>, fitted on ${radar.comps.length} protocols whose token trades) × <b>token odds</b> (how often peers with the same no-token age, TVL, 7-day growth and category already carry a token, fitted on all ${S.protocols.length}).</p>`;
+    const b = radar.value.beta, w = radar.odds.w, f2 = (v) => (v < 0 ? '− ' : '+ ') + Math.abs(v).toFixed(2);
+    const formula = `<p class="formula"><b>Implied value</b> = 10^(${b[0].toFixed(2)} ${f2(b[1])}·(log10 TVL − 8)) <span class="sub">value if a token launches, fitted on ${radar.comps.length} priced tokens</span> × σ(${w[0].toFixed(2)} ${f2(w[1])}·(years without a token − 2) ${f2(w[3])}·(log10 TVL − 8) ${f2(w[4])}·(7d % ÷ 10) ${f2(w[5])}·family token + category) <span class="sub">token odds, fitted on all ${S.protocols.length}</span>. Every row below is this formula, recomputed here.</p>`;
     // With a filter on, the summary folds to one line so the filtered rows get the screen.
     const summary = active.length
       ? `<p class="formula"><b>Filtered:</b> ${active.map((k) => `${k === 'q' ? 'search' : k} = <b>${esc(TIER[st[k]] || st[k])}</b>`).join(' · ')} · <a href="#v=board">clear filters</a> · ranks stay the full board's; ${formula.replace(/^<p class="formula">|<\/p>$/g, '')}</p>` + checks()
-      : kpis() + formula + `<div class="grid g3c">${accounting()}<section class="card"><h4>Value if a token launches · held-out median miss</h4>${valueTable()}<p class="note">A value term stays only if it lowers the miss on both tests; growth and age enter through the odds.</p></section><section class="card"><h4>Token odds · five held-out folds</h4>${oddsTable()}<p class="note">No-token age, TVL and 7-day growth stay at their fitted weights; category stays because it lowers Brier.</p></section></div>` + checks();
+      : kpis() + formula + `<div class="grid g3c">${accounting()}<section class="card"><h4>Value if a token launches · held-out median miss</h4>${valueTable()}<p class="note">A value term stays only if it lowers the miss on both tests; growth and age enter through the odds.</p></section><section class="card"><h4>Token odds · five held-out folds</h4>${oddsTable()}<p class="note">No-token age, TVL and 7-day growth stay at their fitted weights; family and category stay because they lower Brier on both tests.</p></section></div>` + checks();
     return summary +
       `<div class="controls">
         <label>Search<input type="search" id="q" value="${esc(st.q || '')}" placeholder="name, slug, category, chain…"></label>
@@ -138,7 +139,7 @@
         <td class="num"><span class="meter"><i style="width:${r.odds * 100}%"></i></span>${Math.round(r.odds * 100)}%</td>
         <td class="n">${usd(r.launch)}</td>
         <td class="n"><b>${usd(r.implied)}</b><div class="sub">${usd(r.band[0][0])}–${usd(r.band[0][1])}</div>${bandBar(r)}</td>
-        <td>${verdict(r.e)} <span class="num">${money(r.e.net)}</span><div class="sub">drop ${usd(r.e.drop)} − fees ${usd(r.e.fees)}</div></td>
+        <td>${verdict(r.e)} <span class="num">${money(r.e.net)}</span><div class="sub">drop ${usd(r.e.drop)} − fees − carry ${usd(r.e.carry)}</div></td>
         <td class="n">${money(r.e.perHour)}</td></tr>`).join('')}</tbody></table></div>`;
   }
 
@@ -194,6 +195,7 @@
       <tr><td>No-token age ${ageTxt(r.age)} (older peers mostly carry one)</td><td>${pp(x.age)}</td></tr>
       <tr><td>Size, TVL ${usd(r.p.tvl_usd)}</td><td>${pp(x.size)}</td></tr>
       <tr><td>7-day growth ${pct(r.p.change_7d)}</td><td>${pp(x.growth)}</td></tr>
+      <tr><td>Family: ${r.family ? 'a sibling records a token' : 'no sibling token'}</td><td>${pp(x.family)}</td></tr>
       <tr><td>Category: ${esc(r.p.category)} (shrunk)</td><td>${pp(x.category)}</td></tr>
       <tr class="sum"><td>= Token odds (log-odds ${logit(r.odds).toFixed(2)})</td><td>${Math.round(r.odds * 100)}%</td></tr>
       <tr class="sum"><td>= Implied value: ${usd(r.launch)} × ${Math.round(r.odds * 100)}%</td><td>${usd(r.implied)}</td></tr></table>
@@ -206,22 +208,13 @@
       <div class="grid"><section class="card"><h4>Farm plan · ${steps.length} steps, costed on ${esc(r.gas.chain)}</h4><ol class="steps">${steps.map(stepHtml).join('')}</ol></section>
       <section class="card"><h4>Farm verdict · ${usd(p.deposit)}, ${p.weeks} weeks, ${(p.share * 100).toFixed(1)}% drop share</h4>
       <table class="kv"><tr><td>Your slice of TVL</td><td>${(e.slice * 100).toFixed(4)}%</td></tr><tr><td>Odds-weighted drop: ${usd(r.implied)} × ${(p.share * 100).toFixed(1)}% × slice</td><td>${usd(e.drop)}</td></tr>
-      <tr><td>Fees: ${e.txs} transactions on ${esc(r.gas.chain)} at ${usd(r.gas.fee)} + $1 withdrawal</td><td>${usd(e.fees)}</td></tr><tr><td>Hands-on time</td><td>${e.hours.toFixed(1)} h</td></tr>
-      <tr class="sum"><td>Net of fees · per hour</td><td>${money(e.net)} · ${money(e.perHour)}/h</td></tr><tr><td>Break-even drop share</td><td>${(e.breakEvenShare * 100).toFixed(2)}%</td></tr></table>
+      <tr><td>Fees: ${e.txs} transactions on ${esc(r.gas.chain)} at ${usd(r.gas.fee)} + $1 withdrawal</td><td>${usd(e.fees)}</td></tr><tr><td>T-bill carry: ${usd(p.deposit)} at ${p.tbill * 100}% for ${p.weeks} weeks</td><td>${usd(e.carry)}</td></tr><tr><td>Hands-on time</td><td>${e.hours.toFixed(1)} h</td></tr>
+      <tr class="sum"><td>Net of fees and carry · per hour</td><td>${money(e.net)} · ${money(e.perHour)}/h</td></tr><tr><td>Break-even drop share</td><td>${(e.breakEvenShare * 100).toFixed(2)}%</td></tr></table>
       <h4 style="margin-top:10px">Net by drop share × deposit</h4><table class="sens"><tr class="sub"><td>share \\ deposit</td>${deps.map((d) => `<td>${usd(d)}</td>`).join('')}</tr>${shares.map((s) => `<tr><td class="sub">${(s * 100).toFixed(1)}%</td>${deps.map((d) => cell(s, d)).join('')}</tr>`).join('')}</table>
-      <p class="note">FARM: net ≥ $${p.farmPerHour}/h and the drop ≥ 2× fees. MARGINAL: positive but below that. SKIP: fees exceed the drop. Yield the deposit earns meanwhile is left out; it is not risk-free.</p></section></div></div>`;
+      <p class="note">FARM: net ≥ $${p.farmPerHour}/h and the drop ≥ 2× fees. MARGINAL: the drop covers fees, not carry plus that bar. SKIP: fees exceed the drop. Net is after fees and T-bill carry; the position's own yield is upside, not risk-free.</p></section></div></div>`;
   }
 
   /* ---------- model and tests ---------- */
-  function modelView() {
-    const w = radar.odds.w;
-    return `<div class="grid g2"><section class="card"><h3>Value if a token launches</h3>${valueTable()}
-      <p class="note">Median held-out miss on ${radar.comps.length} priced tokens; walk-forward fits the first 60% by listing date. Fitted: log10 cap = ${radar.value.beta[0].toFixed(2)} + ${radar.value.beta[1].toFixed(3)} × (log10 TVL − 8). Bands: ${Math.round(radar.bands.p50 * 100)}% of held-out caps inside P25–P75, ${Math.round(radar.bands.p80 * 100)}% inside P10–P90.</p></section>
-      <section class="card"><h3>Token odds</h3>${oddsTable()}
-      <p class="note">Logistic fit on all ${S.protocols.length} protocols: age ${w[1].toFixed(2)} per year, size ${w[3].toFixed(2)} per 10× TVL, growth ${w[4].toFixed(2)} per +10%, category shrunk (λ = 4). The peers' record, not a launch forecast.</p></section></div>
-      <section class="card" style="margin-top:12px"><h3>Assumptions</h3><p>Defaults: ${usd(R.PLAN.deposit)}, ${R.PLAN.weeks} weeks, ${(R.PLAN.share * 100).toFixed(1)}% of launch value dropped pro-rata to TVL. Fees per transaction: radar.js GAS. Not modelled: launch timing, allocations, unlocks, points programs the snapshot cannot see.</p></section>`;
-  }
-
   /* ---------- the ledger: every protocol, ranked or not ---------- */
   function ledger() {
     const g = st.g || '', q = (st.q || '').toLowerCase();
@@ -246,9 +239,9 @@
     const p = plan(); all.forEach((r) => { r.e = econ(r, p); });
     const v = st.p && bySlug.has(st.p) ? 'detail' : st.v || 'board';
     document.getElementById('meta').innerHTML = `DefiLlama snapshot <b>${S.as_of}</b> · ${S.protocols.length} protocols ≥ $5M TVL · watchlist floor ${usd(S.floor_usd)}<br>model <b>${radar.model}</b> · ${matches ? 'recomputed in this browser ✓' : 'recompute differs from board.json'}`;
-    document.getElementById('tabs').innerHTML = [['board', 'Board'], ['model', 'Model & tests'], ['ledger', `Ledger · all ${S.protocols.length}`]].map(([k, l]) => `<a href="#v=${k}" class="${v === k ? 'on' : ''}">${l}</a>`).join('') + (v === 'detail' ? `<a class="on" href="#p=${st.p}">${esc(bySlug.get(st.p).p.name)}</a>` : '');
+    document.getElementById('tabs').innerHTML = [['board', 'Board'], ['ledger', `Ledger · all ${S.protocols.length}`]].map(([k, l]) => `<a href="#v=${k}" class="${v === k ? 'on' : ''}">${l}</a>`).join('') + (v === 'detail' ? `<a class="on" href="#p=${st.p}">${esc(bySlug.get(st.p).p.name)}</a>` : '');
     const app = document.getElementById('app');
-    app.innerHTML = v === 'detail' ? detail(bySlug.get(st.p)) : v === 'model' ? modelView() : v === 'ledger' ? ledger() : boardView();
+    app.innerHTML = v === 'detail' ? detail(bySlug.get(st.p)) : v === 'ledger' ? ledger() : boardView();
     app.querySelectorAll('[data-set]').forEach((b) => (b.onclick = () => go({ [b.dataset.set]: b.dataset.val })));
     app.querySelectorAll('th[data-sort]').forEach((th) => (th.onclick = () => go({ sort: th.dataset.sort, dir: st.sort === th.dataset.sort && st.dir !== 'up' ? 'up' : '' })));
     app.querySelectorAll('tr[data-slug]').forEach((tr) => tr.dataset.slug && (tr.onclick = () => go({ p: tr.dataset.slug })));
