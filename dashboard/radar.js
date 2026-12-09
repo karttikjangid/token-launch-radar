@@ -166,7 +166,10 @@
     const cut = Math.floor(byDate.length * 0.6), m = fitOdds(byDate.slice(0, cut), asOf, use, lambda), later = byDate.slice(cut);
     const pw = later.map((p) => m.predict(p)), yw = later.map((p) => (isToken(p) ? 1 : 0));
     const brier = (p, y) => p.reduce((s, v, i) => s + (v - y[i]) ** 2, 0) / p.length;
-    return { brier: brier(ps, ys), auc: auc(ps, ys), brierWF: brier(pw, yw), aucWF: auc(pw, yw) };
+    // Reliability: the held-out predictions in five equal groups, mean predicted against observed share.
+    const s = ps.map((p, i) => [p, ys[i]]).sort((a, b) => a[0] - b[0]), mean = (g, j) => g.reduce((t, r) => t + r[j], 0) / g.length;
+    const rel = [0, 1, 2, 3, 4].map((q) => s.slice(Math.floor((q * s.length) / 5), Math.floor(((q + 1) * s.length) / 5))).map((g) => [mean(g, 0), mean(g, 1)]);
+    return { brier: brier(ps, ys), auc: auc(ps, ys), brierWF: brier(pw, yw), aucWF: auc(pw, yw), rel };
   }
 
   /* ---------- Farming: what a plan costs, what it may return, and the steps ---------- */
@@ -198,7 +201,7 @@
     const hours = 0.75 + kyc + plan.weeks / 6 + 0.25;
     const slice = plan.deposit / (row.p.tvl_usd + plan.deposit);
     const drop = row.implied * plan.share * slice;
-    // Carry: what the deposit would earn in T-bills over the plan; any yield the position pays is upside.
+    // Carry: what the deposit would earn in T-bills meanwhile.
     const carry = plan.deposit * plan.tbill * plan.weeks / 52, net = drop - fees - carry, perHour = net / hours;
     // SKIP: the drop does not cover fees. FARM: after fees and carry it pays the hourly bar. MARGINAL: in between.
     let verdict = drop <= fees ? 'skip' : perHour >= plan.farmPerHour && drop >= 2 * fees ? 'farm' : 'marginal';
@@ -209,34 +212,38 @@
   const usd = (v) => (v >= 1e9 ? '$' + (v / 1e9).toFixed(2) + 'B' : v >= 1e6 ? '$' + (v / 1e6).toFixed(1) + 'M' : v >= 1e3 ? '$' + (v / 1e3).toFixed(1) + 'K' : '$' + v.toFixed(2));
 
   /** What the core farming action is for each kind of protocol. */
+  /** The opening move and the weekly move for each kind of protocol (its DefiLlama category). */
   function coreAction(p, plan, chain) {
-    const c = p.category || '', d = usd(plan.deposit);
-    if (/Lending/.test(c)) return `Supply ${d} of USDC to ${p.name} on ${chain}, then borrow 20% of it back in a second asset so the wallet shows both sides of the market; keep the health factor above 2.`;
-    if (/Dexs|Liquidity Manager/.test(c)) return `Provide ${d} of liquidity to ${p.name}'s deepest stablecoin pair on ${chain} (a wide range, so it stays in range), and make one small swap there.`;
-    if (/Derivatives|Prediction|Options|Interest Rate/.test(c)) return `Deposit ${d} of margin on ${p.name} (${chain}) and open small, hedged positions: volume, not risk, is what such programs usually count; keep leverage at 2x or less.`;
-    if (/CDP|Dual-Token/.test(c)) return `Deposit collateral on ${p.name} (${chain}) and mint its stablecoin at a collateral ratio of 250% or more, then hold or stake the minted coin where ${p.name} lists a points boost.`;
-    if (/RWA/.test(c)) return `Complete ${p.name}'s KYC, then subscribe ${d} to its main tokenised fund on ${chain} and hold the fund token in the same wallet.`;
-    if (/Restaking|Collateral|Staking|Governance|Insurance/.test(c)) return `Stake or restake ${d} of the asset ${p.name} accepts on ${chain} and pick the default operator or pool; note the unbonding period before you start.`;
-    if (/Chain/.test(c)) return `Bridge ${d} to ${chain} through its canonical bridge and use three of its native apps (a swap, a lend and a stake) so the wallet is a real user of the chain.`;
-    if (/Payments/.test(c)) return `Open a self-custodial ${chain} wallet that runs on ${p.name}, fund a channel with a small amount and make a few payments a week.`;
-    return `Deposit ${d} of USDC into ${p.name}'s main vault on ${chain} and hold the receipt token in the same wallet; read which strategies the vault stacks beneath it before you deposit.`;
+    const c = p.category || '', d = usd(plan.deposit), n = p.name;
+    if (/Lending/.test(c)) return [`Supply ${d} of USDC to ${n} on ${chain} and borrow 20% back in a second asset; keep the health factor above 2.`, 'repay part of the loan and borrow it again'];
+    if (/Dexs|Liquidity Manager/.test(c)) return [`Add ${d} to ${n}'s deepest stablecoin pool on ${chain}, in a wide range.`, 'make one swap through that pool and re-centre the range if it drifts out'];
+    if (/Derivatives|Prediction|Options|Interest Rate/.test(c)) return [`Post ${d} of margin on ${n} (${chain}); leverage 2x or less, positions hedged.`, 'make two small hedged trades: volume, not risk'];
+    if (/CDP|Dual-Token/.test(c)) return [`Lock collateral on ${n} (${chain}) and mint its stablecoin at a ratio of 250% or more.`, 'mint or repay a little, keeping the ratio above 250%'];
+    if (/RWA/.test(c)) return [`Pass ${n}'s KYC and subscribe ${d} to its main fund on ${chain}.`, "check the fund's NAV and top up only at a subscription window"];
+    if (/Restaking|Collateral|Staking|Governance|Insurance/.test(c)) return [`Stake ${d} of the asset ${n} accepts on ${chain} with the default operator; note the unbonding period.`, 'claim and restake the rewards'];
+    if (/Chain/.test(c)) return [`Bridge ${d} to ${chain} through its canonical bridge.`, 'make one swap, one lend and one stake on its native apps'];
+    if (/Payments/.test(c)) return [`Fund a self-custodial ${chain} wallet that runs on ${n}.`, 'make a few small payments'];
+    return [`Deposit ${d} of USDC into ${n}'s main vault on ${chain} and hold the receipt token; read what the vault stacks beneath it.`, 'make a small top-up or a claim'];
   }
 
   /** The farm plan: concrete steps, each with what it costs and how long it takes. */
   function farmSteps(row, plan) {
     const p = row.p, { chain, fee } = row.gas, e = row.econ, f = (n) => usd(n * fee);
     const warn = row.family ? ` Sibling token ${row.family[0]}: confirm it does not cover ${p.name}.` : row.group === 'offlist' ? ` DefiLlama records a parent: confirm it has no token.` : '';
-    // Each step opens with when it happens, and closes with what it costs and how long it takes.
+    // Each dollar deposited earns implied × share ÷ TVL of drop and costs carry; fees are fixed.
+    const [open, weekly] = coreAction(p, plan, chain), edge = (row.implied * plan.share) / p.tvl_usd - (plan.tbill * plan.weeks) / 52;
+    const min = edge > 0 ? `the minimum useful deposit is ${usd(e.fees / edge)} (below it fees beat the drop)` : `no deposit beats the T-bill carry at a ${(plan.share * 100).toFixed(1)}% drop share`;
+    const fell = p.change_7d !== null && p.change_7d <= -10 ? `; TVL already fell ${Math.abs(p.change_7d).toFixed(0)}% this week, so stop topping up on any further 10% fall` : '';
+    // Each step opens with when it happens and closes with what it costs and how long it takes.
     return [
       `Day 1: Set up a fresh wallet used only for ${p.name}, on ${chain} (its cheapest chain at about ${usd(fee)} a transaction), and fund it with gas from an exchange. Cost: about $1 withdrawal fee. Time: 10 min.${warn}`,
-      `Day 1: Open ${p.name} only from its DefiLlama page (defillama.com/protocol/${p.slug}), bookmark the app and match its contract addresses against its docs; never sign a link sent by DM. Cost: free. Time: 5 min.`,
-      `Day 1: ${coreAction(p, plan, chain)} Cost: ${usd(plan.deposit)} at risk plus about ${f(4)} of fees. Time: ${row.p.category === 'RWA' ? '45' : '15'} min.`,
-      `Day 1: Size it to the record: ${usd(plan.deposit)} is ${(e.slice * 100).toFixed(3)}% of ${p.name}'s TVL${p.chains.length > 1 ? `, and it also runs on ${p.chains.filter((c) => c !== chain).slice(0, 2).join(' and ')}, where a second position may count too` : ''}. ${row.risks.length ? `Flags: ${row.risks.join(', ')}; start with a tenth of the deposit and add after one clean week.` : 'No risk flag on its record; still never deposit more than you can lose.'} Cost: free. Time: 5 min.`,
-      `Weeks 1-${plan.weeks}: Make one qualifying action a week (a top-up, a claim, a swap or a vote) from the same wallet, so the activity reads as one steady user rather than one deposit. Cost: about ${f(plan.weeks)} in all. Time: 10 min a week.`,
-      `Every week: Check ${p.name}'s own points or rewards page and claim only through links the protocol itself publishes; never pay a fee to claim. Cost: free. Time: inside the weekly 10 min.`,
-      `Any time: Withdraw if TVL prints below ${usd(p.tvl_usd * 0.8)} (20% under today's ${usd(p.tvl_usd)}), if withdrawals pause, or if the team says a snapshot was taken. Cost: about ${f(2)}. Time: 10 min.`,
-      `Week ${plan.weeks}: Decide on the record, not on hope: stay another ${plan.weeks} weeks only if TVL is at or above today's ${usd(p.tvl_usd)} and the points page still counts deposits; otherwise unwind in reverse order. Cost: about ${f(2)} to unwind. Time: 15 min.`,
-      `Throughout: Keep a ledger of every transaction (date, hash, amount, dollar value); a drop is often taxable on the day it arrives. Model at a ${(plan.share * 100).toFixed(1)}% drop share: ${usd(e.drop)} expected against ${usd(e.fees)} of fees and ${usd(e.carry)} of T-bill carry, ${e.hours.toFixed(1)} h hands-on. Cost: free. Time: 5 min a week.`,
+      `Day 1 (generic): Open ${p.name} only from its DefiLlama page (defillama.com/protocol/${p.slug}) and match its contract addresses against its docs; never sign a link sent by DM. Cost: free. Time: 5 min.`,
+      `Day 1: ${open} Cost: ${usd(plan.deposit)} at risk plus about ${f(4)} of fees. Time: ${p.category === 'RWA' ? '45' : '15'} min.`,
+      `Day 1: Size it: ${min}; ${usd(plan.deposit)} is ${(e.slice * 100).toFixed(3)}% of TVL${p.chains.length > 1 ? `, and it also runs on ${p.chains.filter((c) => c !== chain).slice(0, 2).join(' and ')}` : ''}. ${row.risks.length ? `Flags: ${row.risks.join(', ')}; start with a tenth and add after one clean week.` : 'No risk flag on its record.'} Cost: free. Time: 5 min.`,
+      `Weeks 1-${plan.weeks}: Once a week, ${weekly} from the same wallet, then check ${p.name}'s points or rewards page and claim only from links it publishes. Cost: about ${f(plan.weeks)} in all. Time: 10 min a week.`,
+      `Any time: Withdraw if TVL prints below ${usd(p.tvl_usd * 0.8)} (20% under today's ${usd(p.tvl_usd)}), if withdrawals pause or a snapshot is announced${fell}. Cost: about ${f(2)}. Time: 10 min.`,
+      `Week ${plan.weeks}: Stay another ${plan.weeks} weeks only if TVL is at or above ${usd(p.tvl_usd)} and the points page still counts deposits; otherwise unwind in reverse order. Cost: about ${f(2)}. Time: 15 min.`,
+      `Throughout (generic): Log every transaction (date, hash, amount, dollar value); a drop is often taxable on arrival. Model: ${usd(e.drop)} expected against ${usd(e.fees)} of fees and ${usd(e.carry)} of carry, ${e.hours.toFixed(1)} h hands-on. Cost: free. Time: 5 min a week.`,
     ];
   }
 

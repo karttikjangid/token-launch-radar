@@ -15,7 +15,7 @@ b { font-weight: 650; }
 .tabs a.on { background: var(--bg); border-color: var(--line); color: var(--ink); margin-bottom: -1px; }
 main { padding: 16px 28px 40px; }
 .grid { display: grid; gap: 12px; align-content: start; }
-.g6 { grid-template-columns: repeat(6, 1fr); } .g2 { grid-template-columns: 1fr 1fr; } .g3e { grid-template-columns: 1.1fr 1fr 1fr; } .g3c { grid-template-columns: .95fr 1fr 1.1fr; }
+.g6 { grid-template-columns: repeat(6, 1fr); } .g2 { grid-template-columns: 1fr 1fr; } .g3c { grid-template-columns: .95fr 1fr 1.1fr; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
 .card h4 { margin: 0 0 4px; font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
 .card h3 { margin: 0 0 8px; font-size: 14px; }
