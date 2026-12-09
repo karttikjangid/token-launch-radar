@@ -65,12 +65,15 @@
   const oddsTable = () => `<table class="kv"><tr class="sub"><td>Term, added in order</td><td>5-fold Brier · AUC</td><td>Walk-forward</td><td>Weight</td></tr>
       ${radar.oddsSteps.map((s, i) => `<tr><td>${s.label}</td><td>${s.brier.toFixed(3)} · ${i ? s.auc.toFixed(2) : '0.50'}</td><td>${s.brierWF.toFixed(3)} · ${i ? s.aucWF.toFixed(2) : '0.50'}</td><td>${s.control ? (s.brier < oddsLast.brier && s.brierWF < oddsLast.brierWF ? '<span class="v v-skip">beat model</span>' : '<span class="v v-marginal">rejected</span>') : weightTxt(i)}</td></tr>`).join('')}</table>`;
 
+  /** The three largest protocols by TVL in the groups `pick` accepts, for naming what was kept off the board. */
+  const largest = (pick) => radar.groups.filter((x) => pick(x.group)).sort((a, b) => b.p.tvl_usd - a.p.tvl_usd).slice(0, 3).map((x) => `${esc(x.p.name)} ${usd(x.p.tvl_usd)}`).join(', ');
+
   function accounting() {
     const n = S.protocols.length;
     return `<section class="card"><h4>Protocol accounting · all ${n} protocols in exactly one group</h4>
       <div class="bar">${GROUPS.map(([g, , c]) => `<i style="width:${(count(g) / n) * 100}%;background:${c}" title="${g}"></i>`).join('')}</div>
       <div class="legend">${GROUPS.map(([g, l, c]) => `<span><span><i style="background:${c}"></i>${l}</span><b class="num">${count(g)}</b></span>`).join('')}</div>
-      <p class="note">Off-list: no token, above the floor, but DefiLlama records a parent, so the house list leaves it out; it is ranked and flagged. Tokens that already trade are never ranked: the ${count('priced') + count('capless')} protocols recording one are kept apart, and their ${radar.comps.length} market caps (exchanges aside) price the value curve. Bridges, staked or wrapped products, exchanges and versioned names are set aside by the house rule's own tests.</p></section>`;
+      <p class="note">Off-list: no token, above the floor, but DefiLlama records a parent, so the house list leaves it out; it is ranked and flagged. Tokens that already trade are never ranked (largest: ${largest((g) => g === 'priced' || g === 'capless')}); the ${count('priced') + count('capless')} recording one are kept apart and ${radar.comps.length} of their caps price the value curve. Set aside by the house rule's own tests: ${largest((g) => g.startsWith('out-'))}.</p></section>`;
   }
 
   function checks() {
@@ -98,7 +101,7 @@
         <label>Deposit ${usd(p.deposit)}<input type="range" id="dep" min="1000" max="50000" step="1000" value="${p.deposit}"></label>
         <label>Drop share ${(p.share * 100).toFixed(1)}%<input type="range" id="share" min="2" max="15" step="0.5" value="${p.share * 100}"></label>
       </div>
-      <div class="count"><span><b>${rows.length}</b> of ${all.length} rows · ${usd(tvl)} TVL · ${usd(sum)} implied · sorted by ${COLS.find((c) => c[0] === (st.sort || 'rank'))[1].toLowerCase()}</span><span>click a column to sort, a row for its model, peers and farm plan</span></div>
+      <div class="count"><span><b>${rows.length}</b> of ${all.length} rows · ${usd(tvl)} TVL · ${usd(sum)} implied · sorted by ${COLS.find((c) => c[0] === (st.sort || 'rank'))[1].toLowerCase()} · export <button class="chip" id="csv">CSV</button> <button class="chip" id="json">JSON</button></span><span>click a column to sort, a row for its model, peers and farm plan</span></div>
       <div class="tablewrap"><table><thead><tr>${COLS.map(([k, l, n]) => `<th data-sort="${k}" class="${n ? 'n ' : ''}${(st.sort || 'rank') === k ? 's' + (st.dir === 'up' ? ' up' : '') : ''}">${l}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr data-slug="${r.p.slug}">
         <td class="n"><b>${r.rank}</b>${r.rankRange ? `<div class="sub">${r.rankRange[0]}–${r.rankRange[1]}</div>` : ''}</td>
         <td><span class="pname">${esc(r.p.name)}</span>${tag(r)}<div class="sub">${esc(r.p.category)} · ${esc(r.gas.chain)}${r.p.chains.length > 1 ? ` +${r.p.chains.length - 1}` : ''}</div></td>
@@ -198,6 +201,16 @@
       <div class="tablewrap"><table><thead><tr><th>Protocol</th><th>Group</th><th>Category</th><th class="n">TVL</th><th class="n">7d</th><th>Token</th><th class="n">Market cap</th><th class="n">Cap / TVL</th></tr></thead><tbody>${rows.slice(0, 400).map(({ p, group }) => `<tr data-slug="${bySlug.has(p.slug) ? p.slug : ''}"><td class="pname">${esc(p.name)}</td><td class="sub">${GROUPS.find((x) => x[0] === group)[1]}</td><td class="sub">${esc(p.category)}</td><td class="n">${usd(p.tvl_usd)}</td><td class="n ${sign(p.change_7d)}">${pct(p.change_7d)}</td><td class="mono">${esc(p.symbol || '')}</td><td class="n">${p.mcap_usd ? usd(p.mcap_usd) : ''}</td><td class="n">${p.mcap_usd ? '×' + (p.mcap_usd / p.tvl_usd).toFixed(2) : ''}</td></tr>`).join('')}</tbody></table></div>`;
   }
 
+  /** Save the rows on screen (filters and sort applied) as CSV, or as board.json's own rows, with no server. */
+  function save(kind) {
+    const rows = filtered(), cols = ['rank', 'slug', 'name', 'tier', 'category', 'tvl_usd', 'change_7d', 'token_odds', 'value_if_launch_usd', 'implied_value_usd', 'verdict'];
+    const board = rows.map((r) => ({ ...radar.board[r.rank - 1], verdict: r.e.verdict }));
+    const text = kind === 'csv' ? [cols.join(','), ...board.map((b) => cols.map((c) => JSON.stringify(b[c] ?? '')).join(','))].join('\n') : JSON.stringify({ model: radar.model, digest: boardDigest, rows: board }, null, 1);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], { type: kind === 'csv' ? 'text/csv' : 'application/json' }));
+    a.download = `launch-radar.${kind}`; a.click();
+  }
+
   /* ---------- wiring ---------- */
   function render() {
     read();
@@ -213,6 +226,7 @@
     for (const id of ['cat', 'chain']) { const el = document.getElementById(id); if (el) el.onchange = () => go({ [id]: el.value }); }
     for (const id of ['dep', 'share']) { const el = document.getElementById(id); if (el) el.onchange = () => go({ [id]: el.value }); }
     const q = document.getElementById('q'); if (q) q.onchange = () => go({ q: q.value });
+    for (const kind of ['csv', 'json']) { const b = document.getElementById(kind); if (b) b.onclick = () => save(kind); }
     if (v === 'detail') window.scrollTo(0, 0);
   }
   window.addEventListener('hashchange', render);
