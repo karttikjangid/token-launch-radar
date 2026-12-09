@@ -1,8 +1,6 @@
-/* radar.js: the Launch Radar engine. One file, two runtimes. main.ts imports it in Node to write
-   board.json; index.html loads it to recompute the same board in the browser from data.js (the raw
-   snapshot). Nothing here is a hardcoded list of names: every number comes from the snapshot's own
-   tvl_usd, change_7d, listed_at, category, chains and mcap_usd fields. Deterministic: no clock, no
-   unseeded randomness, so both runtimes print the same board. */
+/* radar.js: the Launch Radar engine. main.ts runs it in Node to write board.json; the page runs it again
+   on the raw snapshot (data.js). No hardcoded names: every number comes from the snapshot's own fields.
+   Deterministic (no clock, seeded bootstrap), so both runtimes print the same board. */
 (function (root) {
   'use strict';
   const MODEL = 'radar-v1';
@@ -15,7 +13,7 @@
   /** Plan defaults: the page's sliders move them, board.json uses these. */
   const PLAN = { deposit: 10000, share: 0.075, weeks: 12, farmPerHour: 20 };
   /** Fee per transaction on each chain, USD (typical, Nov 2026); unknown chains pay 0.10. */
-  const GAS = { Ethereum: 2.5, Bitcoin: 1.5, Tron: 1, Binance: 0.05, Solana: 0.01, Sui: 0.01, Aptos: 0.01, Algorand: 0.002, Stellar: 0.001, Ripple: 0.001, Monad: 0.02, Hyperliquid: 0.02, Base: 0.04, Arbitrum: 0.05, Optimism: 0.05, Ink: 0.03, Unichain: 0.03, Polygon: 0.02, Avalanche: 0.05, Sonic: 0.02, Plasma: 0.01, Flare: 0.01, Mezo: 0.05, Berachain: 0.03, Katana: 0.03 };
+  const GAS = { Ethereum: 2.5, Bitcoin: 1.5, Tron: 1, Binance: 0.05, Solana: 0.01, Sui: 0.01, Algorand: 0.002, Stellar: 0.001, Ripple: 0.001, Monad: 0.02, Base: 0.04, Arbitrum: 0.05, Optimism: 0.05, Ink: 0.03, Unichain: 0.03, Polygon: 0.02, Avalanche: 0.05, Plasma: 0.01, Flare: 0.01, Mezo: 0.05, Berachain: 0.03 };
 
   const isToken = (p) => p.gecko_id !== null || p.symbol !== null;
   const ageYears = (p, asOf) => (p.listed_at ? (Date.parse(asOf) - Date.parse(p.listed_at)) / DAY / YEAR : null);
@@ -79,8 +77,7 @@
     return x;
   }
 
-  /** The placebo control: each protocol gets the 7-day growth of the protocol seven places after it by
-      slug. A real signal must beat this; a term that only beats nothing would beat it too. */
+  /** Placebo control: each protocol gets the 7-day growth of the protocol seven places after it by slug. */
   function placeboGrowth(protocols) {
     const s = [...protocols].sort((a, b) => (a.slug < b.slug ? -1 : 1));
     return new Map(s.map((p, i) => [p.slug, s[(i + 7) % s.length].change_7d]));
@@ -143,7 +140,7 @@
       const step = solve(H, g); w = w.map((v, j) => v + step[j]);
     }
     const terms = (p) => feats(p).map((v, j) => v * w[j]);
-    /** Each term's push on the log-odds: base, no-token age (with its missing-date flag), size, growth, category. */
+    /** Each term's push on the log-odds (age includes its missing-date flag). */
     const explain = (p) => { const t = terms(p); return { base: t[0], age: t[1] + t[2], size: t[3], growth: t[4], category: t.slice(6).reduce((s, v) => s + v, 0) }; };
     return { use, w, cats, explain, predict: (p) => 1 / (1 + Math.exp(-terms(p).reduce((s, v) => s + v, 0))) };
   }
@@ -181,6 +178,19 @@
     return best || { chain: 'Ethereum', fee: GAS.Ethereum };
   }
 
+  /** Risk flags read off the record itself: a falling TVL, a new or undated listing, one chain, mainnet-only fees, a parent or a sibling token. */
+  function riskFlags(row) {
+    const p = row.p, f = [];
+    if (p.change_7d !== null && p.change_7d <= -10) f.push(`TVL ${p.change_7d.toFixed(0)}% in 7d`);
+    if (row.age !== null && row.age < 0.25) f.push(`listed ${Math.round(row.age * YEAR)} d ago`);
+    if (row.age === null) f.push('no listing date');
+    if (p.chains.length === 1) f.push('one chain');
+    if (row.gas.fee >= 1) f.push(`${row.gas.chain} fees`);
+    if (row.group === 'offlist') f.push('parent recorded');
+    if (row.family) f.push(`sibling token ${row.family[0]}`);
+    return f;
+  }
+
   /** The plan's economics: your pro-rata slice of an odds-weighted drop against fees and hours. */
   function farmEconomics(row, plan) {
     const { fee } = row.gas, kyc = row.p.category === 'RWA' ? 0.5 : 0;
@@ -213,12 +223,13 @@
   /** The farm plan: concrete steps, each with what it costs and how long it takes. */
   function farmSteps(row, plan) {
     const p = row.p, { chain, fee } = row.gas, e = row.econ, f = (n) => usd(n * fee);
-    const warn = row.family ? ` A sibling already trades (${row.family.slice(0, 2).join(', ')}): confirm ${p.name} is not covered by that token before you farm it.` : row.group === 'offlist' ? ` DefiLlama records a parent protocol for ${p.name}: confirm the parent has no token of its own before you farm it.` : '';
+    const warn = row.family ? ` Sibling token ${row.family[0]}: confirm it does not cover ${p.name}.` : row.group === 'offlist' ? ` DefiLlama records a parent: confirm it has no token.` : '';
     // Each step opens with when it happens, and closes with what it costs and how long it takes.
     return [
       `Day 1: Set up a fresh wallet used only for ${p.name}, on ${chain} (its cheapest chain at about ${usd(fee)} a transaction), and fund it with gas from an exchange. Cost: about $1 withdrawal fee. Time: 10 min.${warn}`,
       `Day 1: Open ${p.name} only from its DefiLlama page (defillama.com/protocol/${p.slug}), bookmark the app and match its contract addresses against its docs; never sign a link sent by DM. Cost: free. Time: 5 min.`,
       `Day 1: ${coreAction(p, plan, chain)} Cost: ${usd(plan.deposit)} at risk plus about ${f(4)} of fees. Time: ${row.p.category === 'RWA' ? '45' : '15'} min.`,
+      `Day 1: Size it to the record: ${usd(plan.deposit)} is ${(e.slice * 100).toFixed(3)}% of ${p.name}'s TVL${p.chains.length > 1 ? `, and it also runs on ${p.chains.filter((c) => c !== chain).slice(0, 2).join(' and ')}, where a second position may count too` : ''}. ${row.risks.length ? `Flags: ${row.risks.join(', ')}; start with a tenth of the deposit and add after one clean week.` : 'No risk flag on its record; still never deposit more than you can lose.'} Cost: free. Time: 5 min.`,
       `Weeks 1-${plan.weeks}: Make one qualifying action a week (a top-up, a claim, a swap or a vote) from the same wallet, so the activity reads as one steady user rather than one deposit. Cost: about ${f(plan.weeks)} in all. Time: 10 min a week.`,
       `Every week: Check ${p.name}'s own points or rewards page and claim only through links the protocol itself publishes; never pay a fee to claim. Cost: free. Time: inside the weekly 10 min.`,
       `Any time: Withdraw if TVL prints below ${usd(p.tvl_usd * 0.8)} (20% under today's ${usd(p.tvl_usd)}), if withdrawals pause, or if the team says a snapshot was taken. Cost: about ${f(2)}. Time: 10 min.`,
@@ -278,7 +289,7 @@
       return row;
     });
     rows.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : 1));
-    rows.forEach((r, i) => { r.rank = i + 1; r.econ = farmEconomics(r, plan); r.steps = farmSteps(r, plan); });
+    rows.forEach((r, i) => { r.rank = i + 1; r.risks = riskFlags(r); r.econ = farmEconomics(r, plan); r.steps = farmSteps(r, plan); });
 
     // Rank ranges: refit the value model on 200 bootstrap resamples of the priced tokens.
     if (!opts.noBootstrap) {
@@ -293,11 +304,11 @@
       rows.forEach((r, i) => { r.rankRange = [Math.round(quantile(draws[i], 0.1)), Math.round(quantile(draws[i], 0.9))]; });
     }
 
-    const board = rows.map((r) => ({ slug: r.p.slug, name: r.p.name, rank: r.rank, implied_value_usd: r.implied, value_if_launch_usd: Math.round(r.launch), token_odds: Math.round(r.odds * 1000) / 1000, tier: r.group, category: r.p.category, tvl_usd: r.p.tvl_usd, change_7d: r.p.change_7d, no_token_age_days: r.age === null ? null : Math.round(r.age * YEAR), verdict: r.econ.verdict, farm_steps: r.steps }));
+    const board = rows.map((r) => ({ slug: r.p.slug, name: r.p.name, rank: r.rank, implied_value_usd: r.implied, value_if_launch_usd: Math.round(r.launch), token_odds: Math.round(r.odds * 1000) / 1000, tier: r.group, category: r.p.category, tvl_usd: r.p.tvl_usd, change_7d: r.p.change_7d, no_token_age_days: r.age === null ? null : Math.round(r.age * YEAR), verdict: r.econ.verdict, risk_flags: r.risks, farm_steps: r.steps }));
     const loo = new Map(comps.map((p, i) => [p.slug, final.resid[i]]));
     return { model: MODEL, asOf, plan, groups, comps, rows, board, digest: digest(board), value, valueSteps: steps, sd, loo, bands: { p50: within(0.674), p80: within(1.282) }, odds, oddsSteps };
   }
 
-  const RADAR = { MODEL, PLAN, GAS, classify, setAsideReason, fitValue, testValue, fitOdds, testOdds, farmEconomics, farmSteps, buildRadar, digest, usd, ageYears, isToken, cheapestChain };
+  const RADAR = { MODEL, PLAN, GAS, classify, setAsideReason, fitValue, testValue, fitOdds, testOdds, farmEconomics, farmSteps, riskFlags, buildRadar, digest, usd, ageYears, isToken, cheapestChain };
   if (typeof module === 'object' && module.exports) module.exports = RADAR; else root.RADAR = RADAR;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
